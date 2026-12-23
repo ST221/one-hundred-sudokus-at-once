@@ -12,8 +12,8 @@ An exact solver for batches of 9x9 Sudoku puzzles. Python 3.13, standard library
 
 ## How it works
 
-- **One integer for the whole file.** Every puzzle is a lane of 736 bits, one bit for each digit in each cell. Shifts and masks on that single integer move all puzzles forward together, so a batch of 100 needs about as many Python steps as one hard puzzle.
-- **Triples.** Three neighbouring cells of a row or a column are looked at as one. From them a round finds digits with one place left in a row, column or box, cells with one digit left, and triples that hold every place of a digit in their line or box. Everything these rule out is cleared at once.
+- **Nine integers for the whole file.** One for each place in a 3 by 3 box. In each of them a puzzle is a lane of 96 bits: nine boxes, ten bits a cell, nine for the digits and one spare that catches carries. Shifts, sums and masks on these integers move all puzzles forward together, so a batch of 100 needs about as many Python steps as one hard puzzle.
+- **A round.** Along the rows, then along the columns: a digit with one box left in a line leaves the box's other lines, and a digit with one line left in a box leaves the line's other boxes. A digit that must be in both a row and a column of a box takes that cell, and a cell with one digit left clears it from its box.
 - **Splitting.** A lane that no longer changes is split in two on a cell with two digits left. Lanes that contradict themselves are dropped, and a puzzle's other lanes go as soon as one of them is solved.
 
 ## Tests

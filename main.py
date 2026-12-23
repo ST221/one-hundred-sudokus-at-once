@@ -1,177 +1,173 @@
-# Sudoku in batches: every puzzle of the file at once, in one integer.
-# A lane of 736 bits is one state of one puzzle: bit 81 * digit + cell says that the digit may still
-# stand in the cell. half(), single() and clear() work on all lanes together. Three cells in line (a
-# triple) are looked at first; from triples they find the digits with one place left in a row, column
-# or box, the cells with one digit left, and the triples that hold all places of a digit in their line
-# or box, and clear what these rule out. A lane that stands still is split in two on a cell with two
-# digits left; a lane where a digit or a cell has nothing left is dropped.
-# On long integers | and ^ cost a third of &, and a shift or a product twice as much as &. So what m
-# rules out is taken from x as (x | m) ^ m, not as x ^ x & m.
+# Sudoku in batches: every puzzle of the file at once, in nine integers.
+# X[3 * i + j] holds cell (i, j) of every box: ten bits a cell (nine digits, one spare), three boxes
+# of a band in 32 bits, three bands in a lane of 96 bits, one lane for each state of a puzzle.
+# A round rules out digits by rows, by columns, then in boxes. When a quarter of the lanes stand still,
+# finished and impossible lanes go, and lanes that stand still are split in two on one cell.
 import os
+from _codecs import charmap_build, charmap_decode, charmap_encode
 
-W = 736
-B9 = 1 | 1 << 9 | 1 << 18
-CELLS = (1 << 81) - 1
-
-
-def count(x, k):
-    """At least one, at least two of x and its neighbours k and 2 * k places up."""
-    a = x >> k
-    b = x >> 2 * k
-    return x | a | b, (x ^ a) & (x ^ b) ^ x
+num = int.from_bytes
 
 
-def fold(x, k):
-    return x | x >> k | x >> 2 * k
+def lock(s, first, a, b, c, d, e, f, g, h, i):
+    """s: from box to box along the lines; first: the first of these boxes; a to i: cells line by line.
+    Gives for each line the digits that may stay in each box and those that must be there."""
+    m = 1 | 1 << s | 1 << 2 * s
+    p = []
+    for x in a | b | c, d | e | f, g | h | i:
+        # digits with one box left in the line
+        y = x >> s
+        z = x >> 2 * s
+        p += x, ((x ^ y ^ z ^ x & y & z) & first) * m & x
+    a, p, b, q, c, r = p
+    p, q, r = q | r, p | r, p | q
+    a = (a | p) ^ p
+    b = (b | q) ^ q
+    c = (c | r) ^ r
+    for x, y in (a, b | c), (b, a | c), (c, a | b):
+        # digits with one line left in the box: no other box of the line may have them
+        p = (x | y) ^ y
+        y = ((p | p >> s | p >> 2 * s) & first) * m
+        yield (x | y) ^ y | p, p
 
 
-def spread(x, k):
-    return x | x << k | x << 2 * k
+def gather(parts):
+    """The nine integers, one after the other in bytes, put together from pieces of others."""
+    return b''.join([b[p + o * z:q + o * z] for o in range(9) for b, p, q, z in parts])
 
 
-def half(x, s, i, j, k, tri, row, box, line, start):
-    """Half a round for all lanes, along the rows or along the columns.
+def main():
+    name = os.listdir('/input')[0]
+    total, data = open('/input/' + name, 'rb', 0).read().split(b'\n', 1)
+    left = total = int(total)
+    # a digit is one bit, an empty cell all nine
+    code = '\0' + '\ufffe' * 47 + '\u01ff\1\2\4\10\20\40\100\200\u0100'
+    data = charmap_decode(data.replace(b'\n', b''), 'strict', code)[0]
+    places = [i + j for i in (0, 9, 18) for j in (0, 1, 2)]
+    w = 0
+    for t in 6, 3, 0:
+        w = w << 10 | num(''.join([data[i + t::27] for i in places]).encode('utf-32-le'), 'little')
+    # a part: bytes, from, to, length of each of the nine integers in them
+    parts = [(w.to_bytes(108 * total, 'little'), 0, 12 * total, 12 * total)]
+    ids = range(total)
+    answers = [None] * total
+    stack = []
+    n = 0
+    while left:
+        if n != len(ids):
+            n = len(ids)
+            Z = 12 * n
+            L, top, rows, cols = [num(z * n, 'little') for z in (
+                b'\1\4\x10\0' * 3, bytes(11) + b'\x80', b'\xff\1\0\0' * 3, b'\xff\xfd\xf7\x1f' + bytes(8))]
+            low = top - (top >> 95)
+            F = L * 511
+            G = L << 9
+        w = gather(parts)
+        X = [num(w[i:i + Z], 'little') for i in range(0, 9 * Z, Z)]
+        while 1:
+            a, b, c, d, e, f, g, h, i = X
+            (r, u), (s, v), (t, w) = lock(10, rows, *X)
+            a &= r
+            b &= r
+            c &= r
+            d &= s
+            e &= s
+            f &= s
+            g &= t
+            h &= t
+            i &= t
+            q = [*lock(32, cols, a, d, g, b, e, h, c, f, i)]
+            it = iter((a, b, c, d, e, f, g, h, i))
+            S = 0
+            Y = []
+            for s in u, v, w:
+                for k, l in q:
+                    j = next(it) & k
+                    # a digit that must be in this row and this column of the box takes the cell
+                    k = j & l & s
+                    j = j & ((k + F & G) >> 9) + F | k
+                    # k: the cell if it has one digit, else nothing
+                    k = j & (((j + F & j) + F & G) >> 9) + F
+                    S |= k
+                    Y.append((j, k))
+            it = X
+            X = [(j | S) ^ S | k for j, k in Y]
+            t = 0
+            for j, k in zip(X, it):
+                t |= j ^ k
+            t = (t & low) + low & top
+            if t.bit_count() * 4 <= n * 3:
+                break
+        # t, dead, some: lanes that still move, that lack something, that have an open cell
+        dead = 0
+        for s, y, w in (10, rows, X), (32, cols, X[::3] + X[1::3] + X[2::3]):
+            for k in 0, 3, 6:
+                x = w[k] | w[k + 1] | w[k + 2]
+                x |= x >> s | x >> 2 * s
+                dead |= (x | y) ^ x
+        E = T = S = 0
+        for x in X:
+            S |= x
+            y = x + F
+            dead |= y & G ^ G
+            x &= y
+            y = x + F
+            E = E >> 1 | y & G
+            T = T >> 1 | (y ^ (x & y) + F) & G
+        dead |= S ^ F
+        dead = (dead & low) + low & top
+        some = E + low & top
+        z = (some | dead | t) ^ (dead | t)
+        flags = [x.to_bytes(Z, 'little')[11::12] + b'1' for x in (dead, some, z)]
+        # where to split: a cell with two digits left, else any open one; M gets its lowest digit, N the rest
+        t = T + low & top
+        t -= t >> 95
+        E = ((E | t) ^ t | T) & z - (z >> 95)
+        E ^= E & (E | top) - (top >> 95)
+        M = N = b''
+        for x in X:
+            E >>= 1
+            y = x & (E & L) * 511
+            x ^= y & y + F
+            M += x.to_bytes(Z, 'little')
+            N += (x ^ y).to_bytes(Z, 'little')
+        parts = []
+        run = []
+        l = o = 0
+        for a, b, c, k in zip(*flags, [*ids, 0]):
+            if a or answers[k] or not b:
+                if o < l:
+                    parts.append((M, o, l, Z))
+                o = l + 12
+                if not a and not answers[k]:
+                    answers[k] = M, l, o, Z
+                    left -= 1
+            else:
+                run.append(k)
+                if c:
+                    stack.append((N, l, l + 12, Z, k))
+            l += 12
+        while stack and len(run) < 70:
+            *a, k = stack.pop()
+            if not answers[k]:
+                parts.append(a)
+                run.append(k)
+        ids = run
 
-    s: places known to be right. i, j, k: from cell to cell in a triple, from triple to triple in a
-    line, and in a box; tri, row and box repeat a bit over these; line, start: first cells of lines
-    and triples. Returns the new x and s, and which lines and boxes have the digit (other bits of
-    these two mean nothing).
-    """
-    t, two = count(x, i)
-    # triples that hold every place of their digit in the line, in the box
-    q, w = count(t, j)
-    a = ((q ^ w) & line) * row & t
-    r, w = count(t, k)
-    b = ((r ^ w) & block) * box & t
-    w = a | b
-    s |= ((w | two) ^ two) * tri & x
-    # what s and these triples rule out goes
-    t = fold(s, i) & start
-    b |= t
-    f = (fold(b, j) & line) * row
-    a |= t
-    w = (fold(a, k) & block) * box
-    t = ((f | b) ^ b | (w | a) ^ a | t) * tri
-    return (x | t) ^ t | s, s, q, r
+    # write: back from one bit to a digit, cell by cell of a box
+    x = num(gather(answers), 'little')
+    n = 3 * total
+    out = bytearray(27 * n)
+    for t in 0, 3, 6:
+        w = (x & num(b'\xff\3\0\0' * (9 * n), 'little')).to_bytes(36 * n, 'little').decode('utf-32-le')
+        w = charmap_encode(w, 'strict', charmap_build(code))[0]
+        x >>= 10
+        k = 0
+        for i in places:
+            out[i + t::27] = w[k:k + n]
+            k += n
+    open('/output/' + name[:-3] + '.out', 'wb').write(b'\n'.join([out[i:i + 81] for i in range(0, 27 * n, 81)]) + b'\n')
+    os._exit(0)
 
 
-def single(x):
-    """The cells with one digit left, and which cells have a digit (its other bits mean nothing)."""
-    t, two = count(x, 81)
-    q, w = count(t, 243)
-    f = spread((q ^ w) & cells, 243)
-    return spread((f | two) ^ two, 81) & x, q
-
-
-def tally(x, i, j, first):
-    """Which groups of nine hold at least one, two, three: i, j from place to place and triple to triple."""
-    t, p = count(x, i)
-    any1, two = count(t, j)
-    p = fold(p, j)
-    return any1 & first, (p | two) & first, (fold(x & x >> i & x >> 2 * i, j) | t & t >> j & t >> 2 * j | p & two) & first
-
-
-def flags(x):
-    """One byte a lane: 0 where the lane is 0. Lanes past the nth are ignored."""
-    return ((x & low) + low & top).to_bytes(92 * n, 'little')[91::92]
-
-
-def lanes(x, n, size=92, keep=92):
-    """The first bytes of each of n pieces of x."""
-    x = x.to_bytes(size * n, 'little')
-    return [x[i:i + keep] for i in range(0, size * n, size)]
-
-
-def pack(parts):
-    return int.from_bytes(b''.join(parts), 'little')
-
-
-name = os.listdir('/input')[0]
-total, text = open('/input/' + name, 'rb', 0).read().split(b'\n', 1)
-left = total = int(total)
-RUN = 40  # lanes to keep busy
-size = max(total, RUN)  # lanes in the constants
-br = CELLS // 511  # the first cell of each row
-nine = ((1 << 729) - 1) // CELLS
-band = 1 | 1 << 27 | 1 << 54
-br, bc, block, cells, h3, v3, lows, top, ones = [pack([z.to_bytes(92, 'little')] * size) for z in (
-    br * nine, 511 * nine, 73 * band * nine, CELLS, br * 73 * nine, 511 * band * nine,
-    (1 << 735) - 1, 1 << 735, 1)]
-
-# read: one binary number for each digit, 88 bits a puzzle
-text = text.replace(b'\n', b'\n' * 7)[::-1]
-x = 0
-for d in range(9):
-    x |= pack([bytes(81).join(lanes(int(text.translate(bytes.maketrans(b'0123456789\n', b'%d' % (10 ** 10 + 10 ** (9 - d)))), 2), total, 11, 11))]) << 81 * d
-
-ids = range(total)
-answers = [None] * total
-stack = []
-while left:
-    n = len(ids)
-    low = lows >> W * (size - n)
-    while 1:
-        known, d = single(x)
-        y, s, a, b = half(x, known, 1, 3, 9, 7, 73, B9, br, h3)
-        y, s, c, _ = half(y, s, 9, 27, 1, B9, band, 7, bc, v3)
-        # nothing else can stand where s stands
-        t = spread(spread(fold(fold(s, 81), 243) & cells, 243), 81)
-        y = (y | t) ^ t | s
-        # one byte a lane, 0 where it stands still: with few of those go on at once
-        still = flags(x ^ y)
-        if still.count(0) * 5 >= n:
-            break
-        x = y
-    run = []
-    split = []
-    for lane, a, b, c in zip(zip(lanes(y, n), ids), flags((a | br) ^ a | (b | block) ^ b | (c | bc) ^ c | (d | cells) ^ d), still, flags(x ^ known)):
-        state, i = lane
-        if a or answers[i]:
-            continue
-        if b:
-            run.append(lane)
-        elif c:
-            split.append(lane)
-        else:
-            answers[i] = state
-            left -= 1
-    if split:
-        # a cell with two digits left, best where neither has a third place in the row, else where one
-        # has none, else any open cell; the first of these, and its lowest digit
-        n = len(split)
-        states, ids = zip(*split)
-        x = pack(states)
-        low = lows >> W * (size - n)
-        _, b, c = tally(x, 81, 243, cells)
-        c ^= b
-        t = tally(x, 1, 3, br)[2] * 511
-        p, q, _ = tally((x | t) ^ t, 81, 243, cells)
-        a = 0
-        for z in q & c, p & c, c, b:
-            t = a + low & top
-            t -= t >> 735
-            a |= (z | t) ^ t
-        a ^= a & (a | top) - ones
-        a = x & a * nine
-        b = a ^ a & (a | top) - ones
-        run += zip(lanes(x ^ a ^ b, n), ids)
-        stack += zip(lanes(x ^ b, n), ids)
-    while stack and len(run) < RUN:
-        lane = stack.pop()
-        if not answers[lane[1]]:
-            run.append(lane)
-    x = pack([state for state, _ in run])
-    ids = [i for _, i in run]
-
-# write: each of the four bits of the digits as a binary number, read as a hexadecimal one
-x = pack(answers)
-digits = 0
-for k in 1, 2, 4, 8:
-    a = 0
-    for d in range(9):
-        if d + 1 & k:
-            a |= x >> 81 * d & cells
-    digits += k * int(bin(pack(lanes(a, total, 92, 11)))[2:], 16)
-text = ('%0*x' % (88 * total, digits))[::-1]
-open('/output/' + name[:-3] + '.out', 'w').write(text.replace('0' * 7, '\n'))
-os._exit(0)
+main()
