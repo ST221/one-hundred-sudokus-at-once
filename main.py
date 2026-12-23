@@ -1,6 +1,6 @@
 # Sudoku in batches: every puzzle of the file at once, in one integer.
 # A lane of 736 bits is one state of one puzzle: bit 81 * digit + cell says that the digit may still
-# stand in the cell. step() works on all lanes together. Three cells in line (a triple) are looked at
+# stand in the cell. half(), single() and clear() work on all lanes together. Three cells in line (a triple) are looked at
 # first; from triples it finds the digits with one place left in a row, column or box, the cells with
 # one digit left, and the triples that hold all places of a digit in their line or box, and clears
 # what these rule out. A lane that stands still is split in two on a cell with two digits left; a
@@ -12,83 +12,73 @@ B9 = 1 | 1 << 9 | 1 << 18
 CELLS = (1 << 81) - 1
 
 
-def step(x):
-    """One round for all lanes: new x, groups with nothing left, cells with a choice."""
-    a = x >> 1
-    b = x >> 2
+def half(x, s, i, j, k, tri, row, box, line, block, start):
+    """Half a round for all lanes, along the rows or along the columns.
+
+    s: places known to be right. i, j, k: from cell to cell in a triple, from triple to triple in a
+    line, and in a box; tri, row and box repeat a bit over these; line, block, start: first cells of
+    lines, boxes and triples. Returns the new x and s, and the groups with nothing left.
+    """
+    a = x >> i
+    b = x >> 2 * i
     o = x | a
-    ht = x & a | o & b
-    ho = (o | b) & h3
-    a = x >> 9
-    b = x >> 18
-    o = x | a
-    vt = x & a | o & b
-    vo = (o | b) & v3
+    two = x & a | o & b
+    t = (o | b) & start
+    # triples that hold every place of their digit in the line, in the box
+    a = t >> j
+    b = t >> 2 * j
+    o = t | a
+    q = (o | b) & line
+    dead = q ^ line
+    inline = (q ^ q & (t & a | o & b)) * row & t
+    a = t >> k
+    b = t >> 2 * k
+    o = t | a
+    q = (o | b) & block
+    dead |= q ^ block
+    inbox = (q ^ q & (t & a | o & b)) * box & t
+    a = inline | inbox
+    s |= (a ^ a & two) * tri & x
+    # what s and these triples rule out goes
+    t = (s | s >> i | s >> 2 * i) & start
+    p = inbox | t
+    f = ((p | p >> j | p >> 2 * j) & line) * row
+    g = f ^ f & p | t
+    p = inline | t
+    f = ((p | p >> k | p >> 2 * k) & block) * box
+    g = (g | f ^ f & p) * tri & x
+    return x ^ g ^ g & s, s, dead
+
+
+def single(x):
+    """The cells with one digit left, those with none, those with a choice."""
     a = x >> 81
     b = x >> 162
     o = x | a
-    dt = x & a | o & b
-    do = (o | b) & d3
-    # er, eb: triples alone in their row, in their box; s: single places
-    a = ho >> 3
-    b = ho >> 6
-    o = ho | a
-    q = (o | b) & br
-    dead = q ^ br
-    er = (q ^ q & (ho & a | o & b)) * 73 & ho
-    a = ho >> 9
-    b = ho >> 18
-    o = ho | a
-    q = (o | b) & bb
-    dead |= q ^ bb
-    eb = (q ^ q & (ho & a | o & b)) * B9 & ho
-    f = er | eb
-    s = (f ^ f & ht) * 7
-    a = vo >> 27
-    b = vo >> 54
-    o = vo | a
-    q = (o | b) & bc
-    dead |= q ^ bc
-    f = q ^ q & (vo & a | o & b)
-    ec = (f | f << 27 | f << 54) & vo
-    a = vo >> 1
-    b = vo >> 2
-    o = vo | a
-    q = (o | b) & bb
-    ev = (q ^ q & (vo & a | o & b)) * 7 & vo
-    f = ec | ev
-    s |= (f ^ f & vt) * B9
-    a = do >> 243
-    b = do >> 486
-    o = do | a
-    q = (o | b) & bd
-    dead |= q ^ bd
-    w = do & a | o & b
+    two = x & a | o & b
+    t = (o | b) & d3
+    a = t >> 243
+    b = t >> 486
+    o = t | a
+    q = (o | b) & cells
+    w = t & a | o & b
     f = q ^ q & w
-    f = (f | f << 243 | f << 486) & do
-    f ^= f & dt
-    s = (s | f | f << 81 | f << 162) & x
-    hs = (s | s >> 1 | s >> 2) & h3
-    vs = (s | s >> 9 | s >> 18) & v3
-    ds = (s | s >> 81 | s >> 162) & d3
-    # k: what goes
-    p = eb | hs
-    f = ((p | p >> 3 | p >> 6) & br) * 73
-    k = f ^ f & p | hs
-    p = er | hs
-    f = ((p | p >> 9 | p >> 18) & bb) * B9
-    k = (k | f ^ f & p) * 7
-    p = ev | vs
-    f = (p | p >> 27 | p >> 54) & bc
-    f |= f << 27 | f << 54
-    g = f ^ f & p | vs
-    p = ec | vs
-    f = ((p | p >> 1 | p >> 2) & bb) * 7
-    k |= (g | f ^ f & p) * B9
-    f = (ds | ds >> 243 | ds >> 486) & bd
+    f = (f | f << 243 | f << 486) & t
+    f ^= f & two
+    return (f | f << 81 | f << 162) & x, q ^ cells, two & d3 | q & w
+
+
+def clear(x, s):
+    """Nothing else can stand where s stands."""
+    f = (s | s >> 81 | s >> 162) & d3
+    f = (f | f >> 243 | f >> 486) & cells
     f |= f << 243 | f << 486
-    k = (k | f | f << 81 | f << 162) & x
-    return x ^ k ^ k & s, dead, dt & d3 | q & w
+    return x & (f | f << 81 | f << 162) ^ x | s
+
+
+def flags(x):
+    """One byte a lane: 0 where the lane is 0."""
+    return ((x + low) & top).to_bytes(92 * n, 'little')[91::92]
 
 
 def lanes(x, n):
@@ -130,34 +120,44 @@ while left:
     if n != size:
         size = n
         full = (1 << W * n) - 1
-        br, bc, bb, bd, h3, v3, d3, low, top, _ = [z & full for z in big]
-    x = step(x)[0]
-    y, dead, more = step(x)
+        br, bc, bb, cells, h3, v3, d3, low, top, _ = [z & full for z in big]
+        across = 1, 3, 9, 7, 73, B9, br, bb, h3
+        down = 9, 27, 1, B9, band, 7, bc, bb, v3
+    s, dead, more = single(x)
+    y, s, a = half(x, s, *across)
+    y, s, b = half(y, s, *down)
+    y = clear(y, s)
+    dead |= a | b
+    # one byte a lane, 0 where it stands still: with few of those go on at once
+    still = flags(x ^ y)
+    if still.count(0) * 5 < n:
+        x = y
+        continue
     run = []
     names = []
     split = []
     who = []
-    for state, i, a, b, c in zip(lanes(y, n), ids, *[((z + low) & top).to_bytes(92 * n, 'little')[91::92] for z in (dead, x ^ y, more)]):
+    for state, i, a, b, c in zip(lanes(y, n), ids, flags(dead), still, flags(more)):
         if a or answers[i]:
             continue
-        if not c:
-            answers[i] = state
-            left -= 1
-        elif b:
+        if b:
             run.append(state)
             names.append(i)
+        elif not c:
+            answers[i] = state
+            left -= 1
         else:
             split.append(state)
             who.append(i)
     if split:
         # the first cell with two digits left (or any open cell), and its lowest digit
-        n = len(split)
+        m = len(split)
         x = pack(split)
-        full = (1 << W * n) - 1
-        cells, lows, tops, ones = [z & full for z in (big[3], *big[7:])]
+        full = (1 << W * m) - 1
+        every, lows, tops, ones = [z & full for z in (big[3], *big[7:])]
         a = b = c = 0
         for d in range(9):
-            z = x >> 81 * d & cells
+            z = x >> 81 * d & every
             c |= b & z
             b |= a & z
             a |= z
@@ -166,9 +166,9 @@ while left:
         a ^= a & (a | tops) - ones
         a = x & a * nine
         b = a ^ a & (a | tops) - ones
-        run += lanes(x ^ a ^ b, n)
+        run += lanes(x ^ a ^ b, m)
         names += who
-        stack += zip(lanes(x ^ b, n), who)
+        stack += zip(lanes(x ^ b, m), who)
     while stack and len(run) < RUN:
         state, i = stack.pop()
         if not answers[i]:
