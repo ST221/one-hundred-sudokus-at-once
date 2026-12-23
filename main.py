@@ -76,6 +76,23 @@ def clear(x, s):
     return x & (f | f << 81 | f << 162) ^ x | s
 
 
+def tally(x, i, j, start, first):
+    """Which groups of nine hold at least one, two, three: i, j from place to place and triple to triple."""
+    a = x >> i
+    b = x >> 2 * i
+    o = x | a
+    q = x & a
+    t = (o | b) & start
+    p = (q | o & b) & start
+    q = q & b & start
+    a = t >> j
+    b = t >> 2 * j
+    o = t | a
+    two = t & a | o & b
+    p |= p >> j | p >> 2 * j
+    return (o | b) & first, (p | two) & first, (q | q >> j | q >> 2 * j | t & a & b | p & two) & first
+
+
 def flags(x):
     """One byte a lane: 0 where the lane is 0."""
     return ((x + low) & top).to_bytes(92 * n, 'little')[91::92]
@@ -150,19 +167,18 @@ while left:
             split.append(state)
             who.append(i)
     if split:
-        # the first cell with two digits left (or any open cell), and its lowest digit
+        # a cell with two digits left, best where neither has a third place in the row, else where one
+        # has none, else any open cell; the first of these, and its lowest digit
         m = len(split)
         x = pack(split)
         full = (1 << W * m) - 1
-        every, lows, tops, ones = [z & full for z in (big[3], *big[7:])]
-        a = b = c = 0
-        for d in range(9):
-            z = x >> 81 * d & every
-            c |= b & z
-            b |= a & z
-            a |= z
-        a = b ^ c
-        a |= b & (tops ^ (a + lows) & tops) // (1 << 735) * CELLS
+        r, _, _, every, h, _, d, lows, tops, ones = [z & full for z in big[0:]]
+        _, b, c = tally(x, 81, 243, d, every)
+        c ^= b
+        p, q, _ = tally(x ^ x & tally(x, 1, 3, h, r)[2] * 511, 81, 243, d, every)
+        a = 0
+        for z in q & c, p & c, c, b:
+            a |= z & ((tops ^ (a + lows) & tops) >> 735) * CELLS
         a ^= a & (a | tops) - ones
         a = x & a * nine
         b = a ^ a & (a | tops) - ones
